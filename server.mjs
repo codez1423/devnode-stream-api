@@ -317,7 +317,9 @@ async function query4KHDHub({ title, year, isTv, season, episode, domains }) {
       const cardIsTv = /series|season/i.test(href);
       if (isTv !== cardIsTv) continue;
       const nt = normalizeTitle(cardTitle);
-      if (!(nt === normT || nt.startsWith(`${normT} `) || nt.includes(normT))) continue;
+      const words = normT.split(' ').filter(Boolean);
+      const allWordsMatch = words.length > 0 && words.every(w => nt.includes(w));
+      if (!(nt === normT || nt.startsWith(`${normT} `) || nt.includes(normT) || allWordsMatch)) continue;
       const cy = extractYear(cardTitle);
       if (year && cy && Math.abs(year - cy) > 1) continue;
       cards.push({ href, cardTitle, score: (nt === normT ? 50 : 20) + (year && cy === year ? 20 : 0) });
