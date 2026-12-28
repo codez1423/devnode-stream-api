@@ -408,7 +408,8 @@ const server = http.createServer(async (req, res) => {
     const imdbParam = (url.searchParams.get('imdb') || url.searchParams.get('id') || '').trim();
     const imdbId = imdbParam.startsWith('tt') ? imdbParam : '';
     const typeParam = (url.searchParams.get('type') || 'movie').toLowerCase();
-    const isTv = typeParam === 'tv' || typeParam === 'series' || typeParam === 'anime';
+    const isAnime = typeParam === 'anime';
+    const isTv = typeParam === 'tv' || typeParam === 'series' || isAnime;
     const season = parseInt(url.searchParams.get('season') || url.searchParams.get('se') || '1', 10) || 1;
     const episode = parseInt(url.searchParams.get('episode') || url.searchParams.get('ep') || '1', 10) || 1;
     const yearOverride = parseInt(url.searchParams.get('year') || '0', 10) || 0;
@@ -424,12 +425,17 @@ const server = http.createServer(async (req, res) => {
       resolveMeta({ tmdbId, imdbId, title: titleParam, isTv, year: yearOverride }),
     ]);
 
-    const settled = await Promise.allSettled([
-      queryAllMovieLand({ imdbId: meta.imdbId, isTv, season, episode }),
-      queryToonstream({ title: meta.title || meta.originalTitle, year: meta.year, isTv, season, episode, domains }),
-      queryMoviesDrive({ title: meta.title, imdbId: meta.imdbId, year: meta.year, domains }),
-      query4KHDHub({ title: meta.title, year: meta.year, isTv, season, episode, domains }),
-    ]);
+    const tasks = isAnime
+      ? [
+          queryToonstream({ title: meta.title || meta.originalTitle, year: meta.year, isTv: true, season, episode, domains }),
+        ]
+      : [
+          queryAllMovieLand({ imdbId: meta.imdbId, isTv, season, episode }),
+          queryMoviesDrive({ title: meta.title, imdbId: meta.imdbId, year: meta.year, domains }),
+          query4KHDHub({ title: meta.title, year: meta.year, isTv, season, episode, domains }),
+        ];
+
+    const settled = await Promise.allSettled(tasks);
 
     const all = [];
     const seen = new Set();
@@ -450,7 +456,7 @@ const server = http.createServer(async (req, res) => {
       title: meta.title,
       year: meta.year || null,
       imdbId: meta.imdbId || null,
-      type: isTv ? 'tv' : 'movie',
+      type: isAnime ? 'anime' : (isTv ? 'tv' : 'movie'),
       latencyMs: Date.now() - t0,
       bestStream: all[0] || null,
       count: all.length,
