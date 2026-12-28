@@ -161,7 +161,7 @@ async function resolveHubCloudDirect(rawUrl, referer = '') {
     const dl = await fetch(phpUrl, { headers: { 'User-Agent': BROWSER_UA, Referer: targetUrl }, redirect: 'follow', signal: AbortSignal.timeout(8000) });
     if (!dl.ok) return null;
     const dlHtml = await dl.text();
-    const cdns = [...new Set([...dlHtml.matchAll(/https?:\/\/[^\s"'<>]+(?:workers\.dev|pixeldrain\.dev|r2\.dev|fsl\.[^\s"'<>]+|r2\.cloudflarestorage\.com[^\s"'<>]*|\.mp4|\.mkv)[^\s"'<>]*/gi)].map(m => decodeHtml(m[0])))];
+    const cdns = [...new Set([...dlHtml.matchAll(/https?:\/\/[^\s"'<>]+(?:workers\.dev|pixeldrain\.dev|r2\.dev|fsl\.[^\s"'<>]+|r2\.cloudflarestorage\.com[^\s"'<>]*|\.mp4|\.mkv)[^\s"'<>]*/gi)].map(m => decodeHtml(m[0])))].filter(u => !/\.(zip|rar|7z|srt)(\?|$)/i.test(u));
     const inline = cdns.find(u => !/response-content-disposition=attachment/i.test(u) && /(?:workers\.dev|pixeldrain\.dev|r2\.dev|fsl\.|\.mp4)/i.test(u));
     return inline || cdns[0] || null;
   } catch {
