@@ -148,7 +148,7 @@ async function resolveHubCloudDirect(rawUrl, referer = '') {
 
     let phpUrl = targetUrl;
     if (!/hubcloud\.php/i.test(targetUrl)) {
-      const hc = await fetch(targetUrl, { headers: { 'User-Agent': BROWSER_UA }, redirect: 'follow', signal: AbortSignal.timeout(5000) });
+      const hc = await fetch(targetUrl, { headers: { 'User-Agent': BROWSER_UA }, redirect: 'follow', signal: AbortSignal.timeout(8000) });
       if (!hc.ok) return null;
       const hcHtml = await hc.text();
       const pm = hcHtml.match(/https?:\/\/[^\s"'<>]+hubcloud\.php[^\s"'<>]*/i);
@@ -158,7 +158,7 @@ async function resolveHubCloudDirect(rawUrl, referer = '') {
       }
       phpUrl = decodeHtml(pm[0]);
     }
-    const dl = await fetch(phpUrl, { headers: { 'User-Agent': BROWSER_UA, Referer: targetUrl }, redirect: 'follow', signal: AbortSignal.timeout(6000) });
+    const dl = await fetch(phpUrl, { headers: { 'User-Agent': BROWSER_UA, Referer: targetUrl }, redirect: 'follow', signal: AbortSignal.timeout(8000) });
     if (!dl.ok) return null;
     const dlHtml = await dl.text();
     const cdn = dlHtml.match(/https?:\/\/[^\s"'<>]+(?:workers\.dev|pixeldrain\.dev|r2\.dev|fsl\.[^\s"'<>]+|\.mp4|\.mkv)[^\s"'<>]*/i);
@@ -237,9 +237,10 @@ async function queryToonstream({ title, year, isTv, season, episode, domains }) 
       if (!sp.ok) return [];
       const spHtml = await sp.text();
       const epPat = new RegExp(`href="([^"]*episode/[^"]*-${season}x${episode}/?)"`, 'i');
-      const em = spHtml.match(epPat);
+      const altPat = new RegExp(`href="([^"]*(?:s0?${season}[_-]?e0?${episode}|season-${season}-episode-${episode})[^"]*)"`, 'i');
+      const em = spHtml.match(epPat) || spHtml.match(altPat);
       if (!em) return [];
-      targetPath = em[1];
+      targetPath = em[1].startsWith('http') ? new URL(em[1]).pathname : em[1];
     }
     const tbUrl = `https://tooniboy.xyz${targetPath.startsWith('/') ? targetPath : '/' + targetPath}`;
     const tbRes = await fetch(tbUrl, { headers: { 'User-Agent': BROWSER_UA, Referer: 'https://tooniboy.xyz/' }, signal: AbortSignal.timeout(7000) });
@@ -293,6 +294,76 @@ async function queryMoviesDrive({ title, imdbId, year, domains }) {
   }
 }
 
+// Provider 4: 4KHDHub (Direct HubCloud CDN via GreenMotors — non-CF egress)
+async function query4KHDHub({ title, year, isTv, season, episode, domains }) {
+  if (!title) return [];
+  try {
+    const base = domains['4khdhub'];
+    const sRes = await fetch(`${base}/?s=${encodeURIComponent(title)}`, {
+      headers: { 'User-Agent': BROWSER_UA, Referer: `${base}/` },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!sRes.ok) return [];
+    const sHtml = await sRes.text();
+    const normT = normalizeTitle(title);
+    const cards = [];
+    const cardRe = /<a[^>]+href="([^"]+)"[^>]*class="[^"]*movie-card[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = cardRe.exec(sHtml)) !== null) {
+      const href = m[1].startsWith('http') ? m[1] : `${base}${m[1].startsWith('/') ? '' : '/'}${m[1]}`;
+      const block = m[2];
+      const tMatch = block.match(/<h3[^>]*class="[^"]*movie-card-title[^"]*"[^>]*>([\s\S]*?)<\/h3>/i);
+      const cardTitle = stripTags(tMatch ? tMatch[1] : block);
+      const cardIsTv = /series|season/i.test(href);
+      if (isTv !== cardIsTv) continue;
+      const nt = normalizeTitle(cardTitle);
+      if (!(nt === normT || nt.startsWith(`${normT} `) || nt.includes(normT))) continue;
+      const cy = extractYear(cardTitle);
+      if (year && cy && Math.abs(year - cy) > 1) continue;
+      cards.push({ href, cardTitle, score: (nt === normT ? 50 : 20) + (year && cy === year ? 20 : 0) });
+    }
+    if (cards.length === 0) return [];
+    cards.sort((a, b) => b.score - a.score);
+
+    const dRes = await fetch(cards[0].href, { headers: { 'User-Agent': BROWSER_UA, Referer: `${base}/` }, signal: AbortSignal.timeout(9000) });
+    if (!dRes.ok) return [];
+    const dHtml = await dRes.text();
+
+    const blocks = [...dHtml.matchAll(/<div[^>]*class="[^"]*(?:episode-download-item|download-item)[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*(?:episode-download-item|download-item)|<\/section>|<footer|$)/gi)];
+    const candidates = [];
+    const seEpRe = new RegExp(`(?:s0?${season}[\\s._-]*e0?${episode}|\\b${season}x0?${episode}\\b|episode\\s*0?${episode}\\b)`, 'i');
+    for (const b of blocks) {
+      const chunk = b[1];
+      const label = stripTags(chunk.match(/font-semibold[^>]*>([\s\S]*?)<\/div>/i)?.[1] || '');
+      if (isTv && blocks.length > 1 && !seEpRe.test(label) && !seEpRe.test(chunk)) continue;
+      const links = [...chunk.matchAll(/href="(https?:\/\/[^"]*(?:greenmotors|hubcloud)[^"]*)"/gi)].map(x => decodeHtml(x[1]));
+      if (links.length === 0) continue;
+      let priority = 0;
+      if (/1080p/i.test(label)) priority += 40;
+      else if (/720p/i.test(label)) priority += 30;
+      else if (/2160p|4k/i.test(label)) priority += 10;
+      if (/hindi|multi|dual/i.test(label)) priority += 30;
+      candidates.push({ label, url: links[0], priority });
+    }
+    candidates.sort((a, b) => b.priority - a.priority);
+
+    const out = await Promise.all(candidates.slice(0, 2).map(async (c, idx) => {
+      const direct = await resolveHubCloudDirect(c.url, base);
+      return direct ? {
+        provider: '4KHDHub',
+        name: c.label ? `4KHDHub (${c.label.slice(0, 48)})` : `4KHDHub CDN #${idx + 1}`,
+        url: direct,
+        type: 'VIDEO',
+        lang: /hindi|multi|dual/i.test(c.label) ? 'Hindi / Multi' : 'Original',
+        direct: true,
+      } : null;
+    }));
+    return out.filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 // Smart Best-Choose Scoring
 function scoreStream(s) {
   let score = 0;
@@ -301,6 +372,7 @@ function scoreStream(s) {
   if (/hindi|hin|multi|dual/i.test(`${s.lang} ${s.name}`)) score += 200;
   if (/allmovieland/i.test(s.provider)) score += 60;
   if (/toonstream/i.test(s.provider)) score += 50;
+  if (/4khdhub/i.test(s.provider)) score += 40;
   return score;
 }
 
@@ -349,8 +421,9 @@ const server = http.createServer(async (req, res) => {
 
     const settled = await Promise.allSettled([
       queryAllMovieLand({ imdbId: meta.imdbId, isTv, season, episode }),
-      queryToonstream({ title: meta.title, year: meta.year, isTv, season, episode, domains }),
+      queryToonstream({ title: meta.title || meta.originalTitle, year: meta.year, isTv, season, episode, domains }),
       queryMoviesDrive({ title: meta.title, imdbId: meta.imdbId, year: meta.year, domains }),
+      query4KHDHub({ title: meta.title, year: meta.year, isTv, season, episode, domains }),
     ]);
 
     const all = [];
