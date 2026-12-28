@@ -269,23 +269,49 @@ async function queryToonstream({ title, year, isTv, season, episode, domains }) 
   }
 }
 
-// Provider 3: MoviesDrive (Direct HubCloud CDN via IMDb/Title)
+// Provider 3: MoviesDrive (Direct HubCloud CDN via IMDb/Title + mdrive.lol archive)
 async function queryMoviesDrive({ title, imdbId, year, domains }) {
   if (!title) return [];
   try {
     const base = domains.moviesdrive;
-    const sRes = await fetch(`${base}/search.php?q=${encodeURIComponent(title)}`, { headers: { 'User-Agent': BROWSER_UA, Referer: `${base}/search.html` }, signal: AbortSignal.timeout(7000) });
-    if (!sRes.ok) return [];
-    const sJson = await sRes.json();
-    const hits = (sJson.hits || []).map(h => h.document).filter(Boolean);
-    const best = hits.find(d => imdbId && d.imdb_id === imdbId)
-      || hits.find(d => (!year || Math.abs(year - extractYear(d.post_title)) <= 1) && normalizeTitle(d.post_title).includes(normalizeTitle(title)));
+    const normT = normalizeTitle(title);
+    const firstWord = normT.split(' ').find(w => w.length > 2) || normT;
+    const queries = [...new Set([normT, firstWord].filter(Boolean))];
+
+    let best = null;
+    for (const q of queries) {
+      const sRes = await fetch(`${base}/search.php?q=${encodeURIComponent(q)}&per_page=25`, {
+        headers: { 'User-Agent': BROWSER_UA, Referer: `${base}/search.html` },
+        signal: AbortSignal.timeout(7000),
+      });
+      if (!sRes.ok) continue;
+      const sJson = await sRes.json();
+      const hits = (sJson.hits || []).map(h => h.document).filter(Boolean);
+      best = hits.find(d => imdbId && d.imdb_id === imdbId)
+        || hits.find(d => (!year || Math.abs(year - extractYear(d.post_title)) <= 1) && normalizeTitle(d.post_title).includes(normT));
+      if (best?.permalink) break;
+    }
     if (!best?.permalink) return [];
+
     const pRes = await fetch(`${base}${best.permalink}`, { headers: { 'User-Agent': BROWSER_UA, Referer: base }, signal: AbortSignal.timeout(8000) });
     if (!pRes.ok) return [];
     const html = await pRes.text();
-    const hubLinks = [...new Set([...html.matchAll(/href="(https?:\/\/[^"]*hubcloud[^"]*)"/gi)].map(m => decodeHtml(m[1])))].slice(0, 3);
-    const out = await Promise.all(hubLinks.map(async (u, idx) => {
+
+    let hubLinks = [...new Set([...html.matchAll(/href="(https?:\/\/[^"]*hubcloud[^"]*)"/gi)].map(m => decodeHtml(m[1])))];
+    if (hubLinks.length === 0) {
+      const archives = [...new Set([...html.matchAll(/href="(https?:\/\/[^"]*mdrive\.[^"]*\/archive\/[^"]*)"/gi)].map(m => decodeHtml(m[1])))].slice(0, 3);
+      const archRes = await Promise.all(archives.map(async (au) => {
+        try {
+          const ar = await fetch(au, { headers: { 'User-Agent': BROWSER_UA, Referer: base }, signal: AbortSignal.timeout(6000) });
+          if (!ar.ok) return [];
+          const ah = await ar.text();
+          return [...ah.matchAll(/href="(https?:\/\/[^"]*hubcloud[^"]*)"/gi)].map(m => decodeHtml(m[1]));
+        } catch { return []; }
+      }));
+      hubLinks = [...new Set(archRes.flat())];
+    }
+
+    const out = await Promise.all(hubLinks.slice(0, 3).map(async (u, idx) => {
       const direct = await resolveHubCloudDirect(u, base);
       return direct ? { provider: 'MoviesDrive', name: `MoviesDrive CDN #${idx + 1}`, url: direct, type: 'VIDEO', lang: 'Hindi / Multi', direct: true } : null;
     }));
@@ -318,9 +344,7 @@ async function query4KHDHub({ title, year, isTv, season, episode, domains }) {
       const cardIsTv = /series|season/i.test(href);
       if (isTv !== cardIsTv) continue;
       const nt = normalizeTitle(cardTitle);
-      const words = normT.split(' ').filter(Boolean);
-      const allWordsMatch = words.length > 0 && words.every(w => nt.includes(w));
-      if (!(nt === normT || nt.startsWith(`${normT} `) || nt.includes(normT) || allWordsMatch)) continue;
+      if (!(nt === normT || nt.startsWith(`${normT} `) || nt.includes(normT))) continue;
       const cy = extractYear(cardTitle);
       if (year && cy && Math.abs(year - cy) > 1) continue;
       cards.push({ href, cardTitle, score: (nt === normT ? 50 : 20) + (year && cy === year ? 20 : 0) });
