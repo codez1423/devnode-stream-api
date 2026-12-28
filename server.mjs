@@ -8,6 +8,46 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import nodePath from 'node:path';
+
+const PUBLIC_DIR = nodePath.resolve('./public');
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function serveStaticSpa(reqPath, res) {
+  if (!fs.existsSync(PUBLIC_DIR)) return false;
+  const clean = reqPath === '/' ? '/index.html' : reqPath;
+  const resolved = nodePath.resolve(PUBLIC_DIR, `.${clean}`);
+  if (resolved.startsWith(PUBLIC_DIR) && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+    const ext = nodePath.extname(resolved).toLowerCase();
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+    });
+    fs.createReadStream(resolved).pipe(res);
+    return true;
+  }
+  if (!nodePath.extname(reqPath)) {
+    const indexFile = nodePath.join(PUBLIC_DIR, 'index.html');
+    if (fs.existsSync(indexFile)) {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      fs.createReadStream(indexFile).pipe(res);
+      return true;
+    }
+  }
+  return false;
+}
 
 const PORT = parseInt(process.env.PORT || '7860', 10);
 const API_SECRET = process.env.API_SECRET || '';
@@ -415,13 +455,17 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
 
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+
+  if (req.method === 'GET' && path !== '/health' && path !== '/stream') {
+    if (serveStaticSpa(path, res)) return;
+  }
+
   const provided = req.headers['x-tubpro-key'] || '';
   if (!API_SECRET || !timingSafeEqualStr(String(provided), API_SECRET)) {
     return sendGhost404(res);
   }
-
-  const url = new URL(req.url, `http://localhost:${PORT}`);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
 
   if (path === '/health') {
     return sendJson(res, { ok: true, service: 'devnode-hf-stream-api', runtime: 'huggingface-docker' });
