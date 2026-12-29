@@ -106,6 +106,8 @@ function stripTags(str = '') {
 
 function normalizeTitle(s = '') {
   return String(s)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
